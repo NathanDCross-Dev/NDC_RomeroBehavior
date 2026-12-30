@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xml>
+  <Name value="NDC_RomeroBehavior" />
+  <DisplayName value="NDC Romero Behavior" />
+  <Description value="Server-side Romero and Walking Dead zombie behavior override with Blood Moon rules and the Stalker." />
+  <Author value="NDC" />
+  <Version value="1.0.0" />
+</xml>
