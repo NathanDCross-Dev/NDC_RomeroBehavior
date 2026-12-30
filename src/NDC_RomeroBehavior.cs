@@ -28,7 +28,8 @@ public class RomeroBehaviorMod : IModApi
     public static float AttackCallM = 2f;
     public static float MaxJumpM = 4f;
     public static int SwarmCount = 3;
-    public static string CallSound = "swarmalert";
+    public static string SightCallSound = "ndcStalkerWhistle";
+    public static string AttackCallSound = "zombiefemalescoutalert";
 
     public static float NextGunshotTime;
     public static readonly Dictionary<int, float> LastPlayerSightTime = new Dictionary<int, float>();
@@ -96,7 +97,8 @@ public class RomeroBehaviorMod : IModApi
                 AttackCallM = F(flag, "attackCallM", AttackCallM);
                 MaxJumpM = F(flag, "maxJumpM", MaxJumpM);
                 SwarmCount = Mathf.Max(1, Mathf.RoundToInt(F(flag, "swarmCount", SwarmCount)));
-                CallSound = flag.Attribute("callSound")?.Value ?? CallSound;
+                SightCallSound = flag.Attribute("sightCallSound")?.Value ?? SightCallSound;
+                AttackCallSound = flag.Attribute("attackCallSound")?.Value ?? AttackCallSound;
             }
         }
     }
@@ -107,11 +109,41 @@ public class RomeroBehaviorMod : IModApi
         return SkyManager.IsBloodMoonVisible();
     }
 
-    public static bool IsStalker(EntityAlive ea) =>
-        ea != null && ea.EntityClass?.entityClassName == "ndcStalker";
+    public static bool AllowInternalScreamerSpawn;
+
+    public static bool IsStalkerSeries(Entity e)
+    {
+        string cls = e?.EntityClass?.entityClassName;
+        return !string.IsNullOrEmpty(cls)
+            && cls.IndexOf("stalker", StringComparison.OrdinalIgnoreCase) != -1;
+    }
+
+    public static bool IsStalker(EntityAlive ea) => IsStalkerSeries(ea);
 
     public static bool IsManagedZombie(EntityAlive ea) =>
-        ea is EntityZombie && !IsStalker(ea);
+        ea is EntityZombie && !IsStalkerSeries(ea);
+
+    public static bool IsInsideMegaClaim(Vector3 worldPos, int halfSpan = 175)
+    {
+        string path = Path.Combine(GameIO.GetSaveGameDir(), "ndc_megaclaims.txt");
+        if (!File.Exists(path)) return false;
+
+        int x = Mathf.FloorToInt(worldPos.x);
+        int z = Mathf.FloorToInt(worldPos.z);
+        foreach (string line in File.ReadAllLines(path))
+        {
+            string[] p = line.Split(',');
+            if (p.Length == 3
+                && int.TryParse(p[0], out int cx)
+                && int.TryParse(p[2], out int cz)
+                && Math.Abs(x - cx) <= halfSpan
+                && Math.Abs(z - cz) <= halfSpan)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     public static bool HasAcidBuff(EntityAlive ea)
     {
@@ -119,7 +151,10 @@ public class RomeroBehaviorMod : IModApi
         for (int i = 0; i != ea.Buffs.ActiveBuffs.Count; i++)
         {
             string name = ea.Buffs.ActiveBuffs[i].BuffName;
-            if (!string.IsNullOrEmpty(name) && name.IndexOf("acid", StringComparison.OrdinalIgnoreCase) != -1)
+            if (string.IsNullOrEmpty(name)) continue;
+            if (string.Equals(name, "buffNdcAcidBurn", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "buffElementalWaterAcid", StringComparison.OrdinalIgnoreCase)
+                || name.IndexOf("acid", StringComparison.OrdinalIgnoreCase) != -1)
                 return true;
         }
         return false;
@@ -134,6 +169,35 @@ public class RomeroBehaviorMod : IModApi
         return Mathf.Clamp((cur / max) * 100f, 0f, 100f);
     }
 
+   public static Vector3 PushOutsideMegaClaim(Vector3 pos, int halfSpan = 175, int pushSpan = 178)
+    {
+        string path = Path.Combine(GameIO.GetSaveGameDir(), "ndc_megaclaims.txt");
+        if (!File.Exists(path)) return pos;
+
+        int x = Mathf.FloorToInt(pos.x);
+        int z = Mathf.FloorToInt(pos.z);
+        foreach (string line in File.ReadAllLines(path))
+        {
+            string[] p = line.Split(',');
+            if (p.Length != 3
+                || !int.TryParse(p[0], out int cx)
+                || !int.TryParse(p[2], out int cz)) continue;
+
+            int dx = x - cx;
+            int dz = z - cz;
+            if (Math.Abs(dx) > halfSpan || Math.Abs(dz) > halfSpan) continue;
+
+            int newX = x;
+            int newZ = z;
+            if (Math.Abs(dx) >= Math.Abs(dz))
+                newX = cx + (dx >= 0 ? pushSpan : -pushSpan);
+            else
+                newZ = cz + (dz >= 0 ? pushSpan : -pushSpan);
+            return new Vector3(newX + 0.5f, pos.y, newZ + 0.5f);
+        }
+        return pos;
+    }
+
     public static void SpawnScoutsAt(Vector3 origin, int count)
     {
         World world = GameManager.Instance?.World;
@@ -144,11 +208,16 @@ public class RomeroBehaviorMod : IModApi
         {
             float angle = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
             float dist = UnityEngine.Random.Range(28f, 40f);
-            Vector3 pos = origin + new Vector3(Mathf.Cos(angle) * dist, 1f, Mathf.Sin(angle) * dist);
+            Vector3 raw = origin + new Vector3(Mathf.Cos(angle) * dist, 1f, Mathf.Sin(angle) * dist);
+            Vector3 pos = PushOutsideMegaClaim(raw);
+            int y = world.GetHeight(Mathf.FloorToInt(pos.x), Mathf.FloorToInt(pos.z)) + 1;
+            pos.y = y;
             Entity spawned = EntityFactory.CreateEntity(scoutId, pos);
             if (spawned != null)
             {
-                world.SpawnEntityInWorld(spawned);
+                AllowInternalScreamerSpawn = true;
+                try { world.SpawnEntityInWorld(spawned); }
+                finally { AllowInternalScreamerSpawn = false; }
                 if (target != null && spawned is EntityAlive ea)
                     ea.SetAttackTarget(target, 600);
             }
@@ -335,13 +404,13 @@ public static class Patch_OnUpdateLive
         if (!st.UsedSightCall && RomeroBehaviorMod.SightCallM >= dist && s.CanSee(nearest))
         {
             st.UsedSightCall = true;
-            Audio.Manager.BroadcastPlay(s, RomeroBehaviorMod.CallSound);
+            Audio.Manager.BroadcastPlay(s, RomeroBehaviorMod.SightCallSound);
             RomeroBehaviorMod.SpawnScoutsAt(s.position, 1);
         }
         else if (!st.UsedCloseCall && RomeroBehaviorMod.AttackCallM >= dist)
         {
             st.UsedCloseCall = true;
-            Audio.Manager.BroadcastPlay(s, RomeroBehaviorMod.CallSound);
+            Audio.Manager.BroadcastPlay(s, RomeroBehaviorMod.AttackCallSound);
             RomeroBehaviorMod.SpawnScoutsAt(s.position, 2);
         }
     }
@@ -481,5 +550,21 @@ public static class Patch_GunshotNoise
             RomeroBehaviorMod.SpawnScoutsAt(shooter.position, 1);
             RomeroBehaviorMod.NextGunshotTime = Time.time + RomeroBehaviorMod.GunWaitSec;
         }
+    }
+}
+
+[HarmonyPatch(typeof(World), "SpawnEntityInWorld")]
+public static class Patch_BlockExternalScreamers
+{
+    static bool Prefix(Entity _entity)
+    {
+        if (_entity == null) return true;
+        if (RomeroBehaviorMod.AllowInternalScreamerSpawn) return true;
+        if (RomeroBehaviorMod.IsStalkerSeries(_entity)) return true;
+
+        string cls = _entity.EntityClass?.entityClassName ?? "";
+        if (cls.IndexOf("screamer", StringComparison.OrdinalIgnoreCase) != -1)
+            return false;
+        return true;
     }
 }
