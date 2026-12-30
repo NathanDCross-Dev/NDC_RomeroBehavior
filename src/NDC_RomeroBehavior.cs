@@ -193,11 +193,9 @@ public static class Patch_OnUpdateLive
         if (!RomeroBehaviorMod.IsManagedZombie(__instance)) return;
 
         bool bm = RomeroBehaviorMod.IsBloodMoonActive();
+
         if (!__instance.IsSleeping)
-        {
             __instance.Crouching = false;
-            __instance.IsCrawler = false;
-        }
 
         if (!bm && __instance.motion.y > 0.08f)
             __instance.motion.y = 0f;
@@ -213,8 +211,8 @@ public static class Patch_OnUpdateLive
         {
             Vector3i ahead = new Vector3i(__instance.position + __instance.GetForwardVector() * 1.1f);
             BlockValue bv = world.GetBlock(ahead);
-            if (bv.Block is BlockDoorSecure door && !door.IsDoorLocked(world, ahead, bv) && !BlockDoor.IsDoorOpen(bv.meta))
-                door.OnBlockActivated("open", world, 0, ahead, bv, __instance);
+            if (IsUnlockedClosedDoor(world, ahead, bv))
+                bv.Block.OnBlockActivated("open", world, 0, ahead, bv, __instance);
         }
 
         EntityPlayer highestInf = null;
@@ -243,6 +241,21 @@ public static class Patch_OnUpdateLive
             __instance.SetAttackTarget(highestInf, 200);
     }
 
+    internal static bool IsDoorBlock(Block b)
+    {
+        string n = b?.GetBlockName();
+        return !string.IsNullOrEmpty(n) && n.IndexOf("Door", StringComparison.OrdinalIgnoreCase) != -1;
+    }
+
+    internal static bool IsDoorOpenMeta(byte meta) => (meta & 4) != 0;
+
+    internal static bool IsUnlockedClosedDoor(World world, Vector3i pos, BlockValue bv)
+    {
+        if (!IsDoorBlock(bv.Block) || IsDoorOpenMeta(bv.meta)) return false;
+        if (world.GetTileEntity(0, pos) is ILockable lockable && lockable.IsLocked()) return false;
+        return true;
+    }
+
     private static void TickStalker(EntityAlive s, World world)
     {
         if (!RomeroBehaviorMod.Stalkers.TryGetValue(s.entityId, out var st))
@@ -259,9 +272,9 @@ public static class Patch_OnUpdateLive
 
         Vector3i ahead = new Vector3i(s.position + s.GetForwardVector() * 1.1f);
         BlockValue bv = world.GetBlock(ahead);
-        if (bv.Block is BlockDoorSecure door && !door.IsDoorLocked(world, ahead, bv) && !BlockDoor.IsDoorOpen(bv.meta))
+        if (IsUnlockedClosedDoor(world, ahead, bv))
         {
-            door.OnBlockActivated("open", world, 0, ahead, bv, s);
+            bv.Block.OnBlockActivated("open", world, 0, ahead, bv, s);
             st.LastDoorPos = ahead;
         }
         else if (st.LastDoorPos.HasValue)
@@ -285,8 +298,8 @@ public static class Patch_OnUpdateLive
                 if (!allyNear)
                 {
                     BlockValue dbv = world.GetBlock(st.LastDoorPos.Value);
-                    if (dbv.Block is BlockDoorSecure d2 && BlockDoor.IsDoorOpen(dbv.meta))
-                        d2.OnBlockActivated("close", world, 0, st.LastDoorPos.Value, dbv, s);
+                    if (IsDoorBlock(dbv.Block) && IsDoorOpenMeta(dbv.meta))
+                        dbv.Block.OnBlockActivated("close", world, 0, st.LastDoorPos.Value, dbv, s);
                 }
                 st.LastDoorPos = null;
             }
@@ -298,17 +311,18 @@ public static class Patch_OnUpdateLive
         if (!st.UsedSightCall && RomeroBehaviorMod.SightCallM >= dist && s.CanSee(nearest))
         {
             st.UsedSightCall = true;
-            s.PlayOneShot(RomeroBehaviorMod.CallSound);
+            Audio.Manager.BroadcastPlay(s, RomeroBehaviorMod.CallSound);
             RomeroBehaviorMod.SpawnScoutsAt(s.position, 1);
         }
         else if (!st.UsedCloseCall && RomeroBehaviorMod.AttackCallM >= dist)
         {
             st.UsedCloseCall = true;
-            s.PlayOneShot(RomeroBehaviorMod.CallSound);
+            Audio.Manager.BroadcastPlay(s, RomeroBehaviorMod.CallSound);
             RomeroBehaviorMod.SpawnScoutsAt(s.position, 2);
         }
     }
 }
+
 [HarmonyPatch(typeof(EntityAlive), "DamageEntity")]
 public static class Patch_DamageEntity
 {
@@ -316,13 +330,15 @@ public static class Patch_DamageEntity
     {
         if (!RomeroBehaviorMod.IsManagedZombie(__instance) || RomeroBehaviorMod.IsBloodMoonActive()) return;
         bool isHead = _damageSource.GetEntityDamageBodyPart(__instance) == EnumBodyPartHit.Head;
-        EnumDamageTypes dt = _damageSource.damageType;
+        string dtName = _damageSource.damageType.ToString();
+        bool isBleed = dtName.IndexOf("Bleed", StringComparison.OrdinalIgnoreCase) != -1
+                    || dtName.IndexOf("BloodLoss", StringComparison.OrdinalIgnoreCase) != -1;
         bool bypass = isHead
-            || dt == EnumDamageTypes.Heat
-            || dt == EnumDamageTypes.Electrical
-            || dt == EnumDamageTypes.Explosion
+            || dtName.IndexOf("Heat", StringComparison.OrdinalIgnoreCase) != -1
+            || dtName.IndexOf("Electrical", StringComparison.OrdinalIgnoreCase) != -1
+            || dtName.IndexOf("Explos", StringComparison.OrdinalIgnoreCase) != -1
             || RomeroBehaviorMod.HasAcidBuff(__instance);
-        if (dt == EnumDamageTypes.Bleed || !bypass)
+        if (isBleed || !bypass)
         {
             if (1 > __instance.Health) __instance.Health = 1;
         }
@@ -332,6 +348,20 @@ public static class Patch_DamageEntity
 [HarmonyPatch(typeof(Block), "DamageBlock")]
 public static class Patch_DamageBlock
 {
+    private static readonly MethodInfo ClaimMethod =
+        typeof(World).GetMethod("IsLandProtectionValidForPos", new[] { typeof(Vector3i), typeof(PersistentPlayerData) })
+        ?? typeof(World).GetMethod("IsLandProtectedBlock");
+
+    private static bool IsInLandClaim(World w, Vector3i pos)
+    {
+        if (w == null || ClaimMethod == null) return false;
+        var ps = ClaimMethod.GetParameters();
+        object[] args = ps.Length == 1 ? new object[] { pos } : new object[ps.Length];
+        if (ps.Length > 0) args[0] = pos;
+        object res = ClaimMethod.Invoke(w, args);
+        return res is bool b && (ClaimMethod.Name == "IsLandProtectedBlock" ? b : !b);
+    }
+
     static bool Prefix(WorldBase _world, Vector3i _blockPos, BlockValue _blockValue, ref int _damagePoints, int _entityIdThatDamaged)
     {
         EntityAlive ea = _world.GetEntity(_entityIdThatDamaged) as EntityAlive;
@@ -355,9 +385,9 @@ public static class Patch_DamageBlock
             return false;
         }
         World w = GameManager.Instance?.World;
-        if (w != null && !w.IsLandProtectionValidForPos(_blockPos, null))
+        if (IsInLandClaim(w, _blockPos))
         {
-            if (_blockValue.Block is BlockDoor)
+            if (Patch_OnUpdateLive.IsDoorBlock(_blockValue.Block))
             {
                 _damagePoints = 0;
                 return false;
