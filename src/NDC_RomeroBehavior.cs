@@ -212,7 +212,7 @@ public static class Patch_OnUpdateLive
             Vector3i ahead = new Vector3i(__instance.position + __instance.GetForwardVector() * 1.1f);
             BlockValue bv = world.GetBlock(ahead);
             if (IsUnlockedClosedDoor(world, ahead, bv))
-                bv.Block.OnBlockActivated("open", world, 0, ahead, bv, __instance);
+                ToggleDoor(world, ahead, bv, "open", __instance);
         }
 
         EntityPlayer highestInf = null;
@@ -252,8 +252,32 @@ public static class Patch_OnUpdateLive
     internal static bool IsUnlockedClosedDoor(World world, Vector3i pos, BlockValue bv)
     {
         if (!IsDoorBlock(bv.Block) || IsDoorOpenMeta(bv.meta)) return false;
-        if (world.GetTileEntity(0, pos) is ILockable lockable && lockable.IsLocked()) return false;
+        object te = world.GetTileEntity(pos);
+        if (te is ILockable lockable && lockable.IsLocked()) return false;
         return true;
+    }
+
+    internal static void ToggleDoor(World world, Vector3i pos, BlockValue bv, string cmd, EntityAlive actor)
+    {
+        if (bv.Block == null) return;
+        foreach (MethodInfo mi in bv.Block.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (mi.Name != "OnBlockActivated") continue;
+            ParameterInfo[] ps = mi.GetParameters();
+            object[] args = new object[ps.Length];
+            for (int i = 0; i != ps.Length; i++)
+            {
+                Type pt = ps[i].ParameterType;
+                if (pt == typeof(string)) args[i] = cmd;
+                else if (typeof(WorldBase).IsAssignableFrom(pt)) args[i] = world;
+                else if (pt == typeof(int)) args[i] = 0;
+                else if (pt == typeof(Vector3i)) args[i] = pos;
+                else if (pt == typeof(BlockValue)) args[i] = bv;
+                else if (typeof(EntityAlive).IsAssignableFrom(pt)) args[i] = actor;
+            }
+            mi.Invoke(bv.Block, args);
+            return;
+        }
     }
 
     private static void TickStalker(EntityAlive s, World world)
@@ -274,7 +298,7 @@ public static class Patch_OnUpdateLive
         BlockValue bv = world.GetBlock(ahead);
         if (IsUnlockedClosedDoor(world, ahead, bv))
         {
-            bv.Block.OnBlockActivated("open", world, 0, ahead, bv, s);
+            ToggleDoor(world, ahead, bv, "open", s);
             st.LastDoorPos = ahead;
         }
         else if (st.LastDoorPos.HasValue)
@@ -299,7 +323,7 @@ public static class Patch_OnUpdateLive
                 {
                     BlockValue dbv = world.GetBlock(st.LastDoorPos.Value);
                     if (IsDoorBlock(dbv.Block) && IsDoorOpenMeta(dbv.meta))
-                        dbv.Block.OnBlockActivated("close", world, 0, st.LastDoorPos.Value, dbv, s);
+                        ToggleDoor(world, st.LastDoorPos.Value, dbv, "close", s);
                 }
                 st.LastDoorPos = null;
             }
