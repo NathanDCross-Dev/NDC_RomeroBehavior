@@ -1,0 +1,18 @@
+name: Build NDC_RomeroBehavior
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: dotnet build NDC_RomeroBehavior.csproj -c Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NDC_RomeroBehavior
+          path: bin/Release/netstandard2.1/NDC_RomeroBehavior.dll
