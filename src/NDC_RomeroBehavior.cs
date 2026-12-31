@@ -244,6 +244,17 @@ public class RomeroBehaviorMod : IModApi
     public static bool IsManagedZombie(EntityAlive ea) =>
         ea is EntityZombie && !IsStalkerSeries(ea);
 
+    public static bool IsTerrainStoneMaterial(string matId)
+    {
+        if (string.IsNullOrEmpty(matId)) return false;
+        return string.Equals(matId, "Mstone", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(matId, "MoreStone", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(matId, "Mboulder", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(matId, "Mbedrock", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(matId, "Mstone_scrap", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(matId, "MstoneNoGlue", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static bool HasAcidBuff(EntityAlive ea)
     {
         if (ea?.Buffs?.ActiveBuffs == null) return false;
@@ -681,8 +692,7 @@ public static class Patch_OnUpdateLive
                 if (!abv.isair)
                 {
                     string mat = abv.Block?.blockMaterial?.id ?? "";
-                    if (mat.IndexOf("stone", StringComparison.OrdinalIgnoreCase) == -1
-                        && mat.IndexOf("rock", StringComparison.OrdinalIgnoreCase) == -1)
+                    if (!RomeroBehaviorMod.IsTerrainStoneMaterial(mat))
                     {
                         HitBlockSafe(world, aheadBlk, abv, 18, s.entityId);
                     }
@@ -690,7 +700,6 @@ public static class Patch_OnUpdateLive
             }
             return;
         }
-
         if (string.Equals(cls, "ndcStalkerCrawlerScreamer", StringComparison.OrdinalIgnoreCase))
         {
             if (2 > st.KayakoScreamsUsed && Time.time >= st.NextKayakoScreamTime)
@@ -797,12 +806,41 @@ public static class Patch_DamageEntity
     }
 }
 
-[HarmonyPatch(typeof(Block), "DamageBlock")]
+[HarmonyPatch]
 public static class Patch_DamageBlock
 {
     private static readonly MethodInfo ClaimMethod =
         typeof(World).GetMethod("IsLandProtectionValidForPos", new[] { typeof(Vector3i), typeof(PersistentPlayerData) })
         ?? typeof(World).GetMethod("IsLandProtectedBlock");
+
+    static MethodBase TargetMethod()
+    {
+        foreach (MethodInfo mi in typeof(Block).GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+        {
+            if (mi.Name == "DamageBlock" && mi.GetParameters().Length >= 5)
+                return mi;
+        }
+        return null;
+    }
+
+    private static Vector3i ExtractPos(object blockValueRef, EntityAlive fallback)
+    {
+        if (blockValueRef != null)
+        {
+            Type t = blockValueRef.GetType();
+            foreach (FieldInfo f in t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+            {
+                if (f.FieldType == typeof(Vector3i) && f.GetValue(blockValueRef) is Vector3i fv)
+                    return fv;
+            }
+            foreach (PropertyInfo p in t.GetProperties(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+            {
+                if (p.PropertyType == typeof(Vector3i) && p.CanRead && p.GetValue(blockValueRef) is Vector3i pv)
+                    return pv;
+            }
+        }
+        return fallback != null ? new Vector3i(fallback.position) : Vector3i.zero;
+    }
 
     private static bool IsInLandClaim(World w, Vector3i pos)
     {
@@ -814,47 +852,47 @@ public static class Patch_DamageBlock
         return res is bool b && (ClaimMethod.Name == "IsLandProtectedBlock" ? b : !b);
     }
 
-    static bool Prefix(WorldBase _world, Vector3i _blockPos, BlockValue _blockValue, ref int _blockDamage, int _entityIdThatDamaged)
+    static bool Prefix(WorldBase _world, object _blockValueRef, BlockValue _blockValue, ref int _damagePoints, int _entityIdThatDamaged)
     {
         EntityAlive ea = _world.GetEntity(_entityIdThatDamaged) as EntityAlive;
         World w = GameManager.Instance?.World;
+        Vector3i blockPos = ExtractPos(_blockValueRef, ea);
         if (ea is EntityPlayer && Patch_OnUpdateLive.IsDoorBlock(_blockValue.Block) && w != null)
-            RomeroBehaviorMod.PulseStandingSleepers(w, _blockPos.ToVector3Center(), RomeroBehaviorMod.DeadQuietDoorNoiseM);
+            RomeroBehaviorMod.PulseStandingSleepers(w, blockPos.ToVector3Center(), RomeroBehaviorMod.DeadQuietDoorNoiseM);
 
         bool delinquent = RomeroBehaviorMod.IsDelinquent(ea);
         if (!delinquent && !RomeroBehaviorMod.IsManagedZombie(ea)) return true;
 
-        if (Mathf.FloorToInt(ea.position.y) - 1 > _blockPos.y)
+        if (Mathf.FloorToInt(ea.position.y) - 1 > blockPos.y)
         {
-            _blockDamage = 0;
+            _damagePoints = 0;
             return false;
         }
         string matId = _blockValue.Block?.blockMaterial?.id ?? "";
-        if (matId.IndexOf("stone", StringComparison.OrdinalIgnoreCase) != -1
-            || matId.IndexOf("rock", StringComparison.OrdinalIgnoreCase) != -1)
+        if (RomeroBehaviorMod.IsTerrainStoneMaterial(matId))
         {
-            _blockDamage = 0;
+            _damagePoints = 0;
             return false;
         }
         if (delinquent) return true;
 
         if (RomeroBehaviorMod.InfHuntNoBreak.Contains(ea.entityId))
         {
-            _blockDamage = 0;
+            _damagePoints = 0;
             return false;
         }
-        if (IsInLandClaim(w, _blockPos))
+        if (IsInLandClaim(w, blockPos))
         {
             if (Patch_OnUpdateLive.IsDoorBlock(_blockValue.Block))
             {
-                _blockDamage = 0;
+                _damagePoints = 0;
                 return false;
             }
             bool recentSight = RomeroBehaviorMod.LastPlayerSightTime.TryGetValue(ea.entityId, out float t)
                 && RomeroBehaviorMod.ClaimLosSec >= (Time.time - t);
             if (!recentSight)
             {
-                _blockDamage = 0;
+                _damagePoints = 0;
                 return false;
             }
         }
@@ -943,7 +981,8 @@ public static class Patch_GunshotNoise
             for (int i = 0; i != mods.Length; i++)
             {
                 string modName = mods[i]?.ItemClass?.GetItemName() ?? "";
-                if (modName.IndexOf("Silencer", StringComparison.OrdinalIgnoreCase) != -1)
+                if (modName.IndexOf("Silencer", StringComparison.OrdinalIgnoreCase) != -1
+                    || modName.IndexOf("Suppressor", StringComparison.OrdinalIgnoreCase) != -1)
                 {
                     silenced = true;
                     break;
@@ -991,9 +1030,21 @@ public static class Patch_CollapseNoise
     }
 }
 
-[HarmonyPatch(typeof(Audio.Manager), "BroadcastPlay", new[] { typeof(Entity), typeof(string), typeof(bool) })]
+[HarmonyPatch]
 public static class Patch_VehicleHornNoise
 {
+    static MethodBase TargetMethod()
+    {
+        foreach (MethodInfo mi in typeof(Audio.Manager).GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static))
+        {
+            if (mi.Name != "BroadcastPlay") continue;
+            ParameterInfo[] ps = mi.GetParameters();
+            if (ps.Length >= 2 && ps[0].ParameterType == typeof(Entity) && ps[1].ParameterType == typeof(string))
+                return mi;
+        }
+        return null;
+    }
+
     static void Postfix(Entity entity, string soundGroupName)
     {
         if (entity == null || string.IsNullOrEmpty(soundGroupName)) return;
