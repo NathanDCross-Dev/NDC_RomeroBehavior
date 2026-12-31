@@ -556,11 +556,9 @@ public static class Patch_OnUpdateLive
                 && !nearest.Crouching
                 && nearest.MovementRunning;
             float stealthPct = 1f;
-            if (nearest.Stealth != null)
-            {
-                PropertyInfo vp = nearest.Stealth.GetType().GetProperty("ValuePercent", BindingFlags.Public | BindingFlags.Instance);
-                if (vp != null && vp.GetValue(nearest.Stealth) is float fvp) stealthPct = fvp;
-            }
+            object stealthBox = nearest.Stealth;
+            PropertyInfo vp = stealthBox.GetType().GetProperty("ValuePercent", BindingFlags.Public | BindingFlags.Instance);
+            if (vp != null && vp.GetValue(stealthBox) is float fvp) stealthPct = fvp;
             bool spotted = z.CanSee(nearest) && stealthPct >= 0.30f;
             if (sameFloorSprint || spotted)
             {
