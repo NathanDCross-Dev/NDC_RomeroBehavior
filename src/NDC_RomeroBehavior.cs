@@ -814,7 +814,7 @@ public static class Patch_DamageBlock
         return res is bool b && (ClaimMethod.Name == "IsLandProtectedBlock" ? b : !b);
     }
 
-    static bool Prefix(WorldBase _world, Vector3i _blockPos, BlockValue _blockValue, ref int _damagePoints, int _entityIdThatDamaged)
+    static bool Prefix(WorldBase _world, Vector3i _blockPos, BlockValue _blockValue, ref int _blockDamage, int _entityIdThatDamaged)
     {
         EntityAlive ea = _world.GetEntity(_entityIdThatDamaged) as EntityAlive;
         World w = GameManager.Instance?.World;
@@ -826,35 +826,35 @@ public static class Patch_DamageBlock
 
         if (Mathf.FloorToInt(ea.position.y) - 1 > _blockPos.y)
         {
-            _damagePoints = 0;
+            _blockDamage = 0;
             return false;
         }
         string matId = _blockValue.Block?.blockMaterial?.id ?? "";
         if (matId.IndexOf("stone", StringComparison.OrdinalIgnoreCase) != -1
             || matId.IndexOf("rock", StringComparison.OrdinalIgnoreCase) != -1)
         {
-            _damagePoints = 0;
+            _blockDamage = 0;
             return false;
         }
         if (delinquent) return true;
 
         if (RomeroBehaviorMod.InfHuntNoBreak.Contains(ea.entityId))
         {
-            _damagePoints = 0;
+            _blockDamage = 0;
             return false;
         }
         if (IsInLandClaim(w, _blockPos))
         {
             if (Patch_OnUpdateLive.IsDoorBlock(_blockValue.Block))
             {
-                _damagePoints = 0;
+                _blockDamage = 0;
                 return false;
             }
             bool recentSight = RomeroBehaviorMod.LastPlayerSightTime.TryGetValue(ea.entityId, out float t)
                 && RomeroBehaviorMod.ClaimLosSec >= (Time.time - t);
             if (!recentSight)
             {
-                _damagePoints = 0;
+                _blockDamage = 0;
                 return false;
             }
         }
