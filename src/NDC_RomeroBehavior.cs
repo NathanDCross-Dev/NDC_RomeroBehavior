@@ -389,7 +389,8 @@ public class RomeroBehaviorMod : IModApi
             float angle = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
             float dist = UnityEngine.Random.Range(28f, 40f);
             Vector3 pos = PushOutsideMegaClaim(origin + new Vector3(Mathf.Cos(angle) * dist, 1f, Mathf.Sin(angle) * dist));
-            pos.y = world.GetHeight(Mathf.FloorToInt(pos.x), Mathf.FloorToInt(pos.z)) + 1;
+            int groundY = world.GetHeight(Mathf.FloorToInt(pos.x), Mathf.FloorToInt(pos.z));
+            pos.y = groundY > 1 ? groundY + 1 : origin.y + 1f;
             Entity spawned = EntityFactory.CreateEntity(scoutId, pos);
             if (spawned != null)
             {
@@ -432,7 +433,8 @@ public class RomeroBehaviorMod : IModApi
             float dist = UnityEngine.Random.Range(28f, 40f);
             Vector3 raw = origin + new Vector3(Mathf.Cos(angle) * dist, 1f, Mathf.Sin(angle) * dist);
             Vector3 pos = stalkerExempt ? raw : PushOutsideMegaClaim(raw);
-            pos.y = world.GetHeight(Mathf.FloorToInt(pos.x), Mathf.FloorToInt(pos.z)) + 1;
+            int groundY = world.GetHeight(Mathf.FloorToInt(pos.x), Mathf.FloorToInt(pos.z));
+            pos.y = groundY > 1 ? groundY + 1 : origin.y + 1f;
             Entity spawned = EntityFactory.CreateEntity(cid, pos);
             if (spawned is EntityAlive ea)
             {
@@ -824,10 +826,10 @@ public static class Patch_DamageEntity
 [HarmonyPatch]
 public static class Patch_DamageBlock
 {
-    private static readonly MethodInfo ClaimMethod =
-        typeof(World).GetMethod("IsLandProtectionValidForPos", new[] { typeof(Vector3i), typeof(PersistentPlayerData) })
-        ?? typeof(World).GetMethod("IsLandProtectedBlock");
-
+    private static bool IsInLandClaim(World w, Vector3i pos)
+    {
+        return RomeroBehaviorMod.IsInsideMegaClaim(pos.x, pos.z);
+    }
     static MethodBase TargetMethod()
     {
         foreach (MethodInfo mi in typeof(Block).GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
@@ -856,17 +858,6 @@ public static class Patch_DamageBlock
         }
         return fallback != null ? new Vector3i(fallback.position) : Vector3i.zero;
     }
-
-    private static bool IsInLandClaim(World w, Vector3i pos)
-    {
-        if (w == null || ClaimMethod == null) return false;
-        var ps = ClaimMethod.GetParameters();
-        object[] args = ps.Length == 1 ? new object[] { pos } : new object[ps.Length];
-        if (ps.Length > 0) args[0] = pos;
-        object res = ClaimMethod.Invoke(w, args);
-        return res is bool b && (ClaimMethod.Name == "IsLandProtectedBlock" ? b : !b);
-    }
-
     static bool Prefix(WorldBase _world, object _blockValueRef, BlockValue _blockValue, ref int _damagePoints, int _entityIdThatDamaged)
     {
         EntityAlive ea = _world.GetEntity(_entityIdThatDamaged) as EntityAlive;
@@ -978,9 +969,23 @@ public static class Patch_OnEntityDeath
         }
     }
 }
-[HarmonyPatch(typeof(ItemActionAttack), "ExecuteAction")]
+[HarmonyPatch]
 public static class Patch_GunshotNoise
 {
+    static MethodBase TargetMethod()
+    {
+        foreach (MethodInfo mi in typeof(ItemActionRanged).GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+        {
+            if (mi.Name == "ExecuteAction")
+                return mi;
+        }
+        foreach (MethodInfo mi in typeof(ItemAction).GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+        {
+            if (mi.Name == "ExecuteAction")
+                return mi;
+        }
+        return null;
+    }
     static void Postfix(ItemActionData _actionData, bool _bReleased)
     {
         if (_bReleased || !(_actionData is ItemActionRanged.ItemActionDataRanged ranged)) return;
