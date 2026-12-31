@@ -90,7 +90,9 @@ public class RomeroBehaviorMod : IModApi
     public static readonly HashSet<int> BikeDropZRiders = new HashSet<int>();
     public static readonly HashSet<int> ReservoirActiveIds = new HashSet<int>();
     public static readonly HashSet<int> DelinquentForcedAggro = new HashSet<int>();
-
+    public static readonly Dictionary<int, List<int>> KayakoDogs = new Dictionary<int, List<int>>();
+    public static readonly Dictionary<string, float> ClingerPlayerCooldown = new Dictionary<string, float>();
+    public static float NextGlobalSwearTime;
     public class StealthState
     {
         public float Suspicion;
@@ -105,6 +107,7 @@ public class RomeroBehaviorMod : IModApi
         public int KayakoScreamsUsed;
         public float NextKayakoScreamTime;
         public float NextSwearTime;
+        public float NextSpiderSummonTime;
         public Vector3i? LastDoorPos;
         public float LastVaultTime;
     }
@@ -696,9 +699,10 @@ public static class Patch_OnUpdateLive
         string cls = s.EntityClass?.entityClassName ?? "";
         if (string.Equals(cls, "ndcStalkerDelinquent", StringComparison.OrdinalIgnoreCase))
         {
-            if (Time.time >= st.NextSwearTime)
+            if (Time.time >= st.NextSwearTime && Time.time >= RomeroBehaviorMod.NextGlobalSwearTime)
             {
-                st.NextSwearTime = Time.time + UnityEngine.Random.Range(4f, 9f);
+                st.NextSwearTime = Time.time + UnityEngine.Random.Range(14f, 22f);
+                RomeroBehaviorMod.NextGlobalSwearTime = Time.time + 4.5f;
                 Audio.Manager.BroadcastPlay(s, RomeroBehaviorMod.SwearSound);
             }
             if (!RomeroBehaviorMod.DelinquentForcedAggro.Contains(s.entityId))
@@ -710,15 +714,27 @@ public static class Patch_OnUpdateLive
                 {
                     string mat = abv.Block?.blockMaterial?.id ?? "";
                     if (!RomeroBehaviorMod.IsTerrainStoneMaterial(mat))
-                    {
                         HitBlockSafe(world, aheadBlk, abv, 18, s.entityId);
-                    }
                 }
             }
             return;
         }
         if (string.Equals(cls, "ndcStalkerCrawlerScreamer", StringComparison.OrdinalIgnoreCase))
         {
+            for (int pi = 0; pi != world.Players.list.Count; pi++)
+            {
+                EntityPlayer pl = world.Players.list[pi];
+                if (pl == null || pl.IsDead() || pl.Buffs == null) continue;
+                if (2.5f >= Vector3.Distance(s.position, pl.position))
+                {
+                    string key = s.entityId + ":" + pl.entityId;
+                    if (!RomeroBehaviorMod.ClingerPlayerCooldown.TryGetValue(key, out float readyAt) || Time.time >= readyAt)
+                    {
+                        RomeroBehaviorMod.ClingerPlayerCooldown[key] = Time.time + 180f;
+                        pl.Buffs.AddBuff("buffNdcClingerGrip");
+                    }
+                }
+            }
             if (2 > st.KayakoScreamsUsed && Time.time >= st.NextKayakoScreamTime)
             {
                 EntityPlayer victim = world.GetClosestPlayer(s, RomeroBehaviorMod.SightCallM, false);
@@ -727,7 +743,58 @@ public static class Patch_OnUpdateLive
                     st.KayakoScreamsUsed++;
                     st.NextKayakoScreamTime = Time.time + 12f;
                     Audio.Manager.BroadcastPlay(s, RomeroBehaviorMod.AttackCallSound);
-                    RomeroBehaviorMod.SpawnClassGroupAt(s.position, "animalZombieDog", 2);
+                    RomeroBehaviorMod.SpawnClassGroupAt(s.position, "animalZombieVulture", 2);
+                }
+            }
+            return;
+        }
+        if (string.Equals(cls, "ndcStalkerSpiderScreamer", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!RomeroBehaviorMod.KayakoDogs.TryGetValue(s.entityId, out var dogIds))
+            {
+                dogIds = new List<int>();
+                RomeroBehaviorMod.KayakoDogs[s.entityId] = dogIds;
+            }
+            for (int di = dogIds.Count - 1; di >= 0; di--)
+            {
+                Entity de = world.GetEntity(dogIds[di]);
+                if (!(de is EntityAlive dea) || dea.IsDead())
+                    dogIds.RemoveAt(di);
+            }
+
+            EntityPlayer prey = world.GetClosestPlayer(s, 30f, false);
+            if (prey != null && !prey.IsDead())
+            {
+                bool needsHeight = (prey.position.y + 2.5f) > s.position.y;
+                if (needsHeight && Time.time - st.LastVaultTime > 3.0f)
+                {
+                    Vector3 away = (s.position - prey.position);
+                    away.y = 0f;
+                    if (away.sqrMagnitude > 0.01f) away.Normalize();
+                    s.motion.x = away.x * 0.35f;
+                    s.motion.z = away.z * 0.35f;
+                    s.motion.y = 0.72f;
+                    st.LastVaultTime = Time.time;
+                }
+                if (3 > dogIds.Count && Time.time >= st.NextSpiderSummonTime && s.CanSee(prey))
+                {
+                    int toSpawn = 3 - dogIds.Count;
+                    int dogCid = EntityClass.FromString("animalZombieDog");
+                    Audio.Manager.BroadcastPlay(s, RomeroBehaviorMod.AttackCallSound);
+                    for (int k = 0; k != toSpawn; k++)
+                    {
+                        float ang = UnityEngine.Random.Range(0f, Mathf.PI * 2f);
+                        Vector3 dp = s.position + new Vector3(Mathf.Cos(ang) * 3f, 0.5f, Mathf.Sin(ang) * 3f);
+                        int gy = world.GetHeight(Mathf.FloorToInt(dp.x), Mathf.FloorToInt(dp.z));
+                        dp.y = gy > 1 ? gy + 1 : s.position.y + 1f;
+                        if (EntityFactory.CreateEntity(dogCid, dp) is EntityAlive dog)
+                        {
+                            world.SpawnEntityInWorld(dog);
+                            dog.SetAttackTarget(prey, 600);
+                            dogIds.Add(dog.entityId);
+                        }
+                    }
+                    st.NextSpiderSummonTime = Time.time + 300f;
                 }
             }
             return;
@@ -917,6 +984,7 @@ public static class Patch_OnEntityDeath
         RomeroBehaviorMod.ZombieStealth.Remove(__instance.entityId);
         RomeroBehaviorMod.ReservoirActiveIds.Remove(__instance.entityId);
         RomeroBehaviorMod.DelinquentForcedAggro.Remove(__instance.entityId);
+        RomeroBehaviorMod.KayakoDogs.Remove(__instance.entityId);
 
         if (RomeroBehaviorMod.BikeDropZRiders.Remove(__instance.entityId))
         {
@@ -1143,8 +1211,10 @@ public static class Patch_RomeroWorldEvents
             float pick = UnityEngine.Random.Range(0f, total);
             if (wS > pick)
                 RomeroBehaviorMod.SpawnClassGroupAt(p.position, "ndcStalker", 1, "Stranger");
+            else if ((wS + (wK * 0.5f)) > pick)
+                RomeroBehaviorMod.SpawnClassGroupAt(p.position, "ndcStalkerCrawlerScreamer", 1, "Clinger");
             else if ((wS + wK) > pick)
-                RomeroBehaviorMod.SpawnClassGroupAt(p.position, "ndcStalkerCrawlerScreamer", 1, "Kayako Saeki");
+                RomeroBehaviorMod.SpawnClassGroupAt(p.position, "ndcStalkerSpiderScreamer", 1, "Kayako Saeki");
             else if ((wS + wK + wF) > pick)
                 RomeroBehaviorMod.SpawnClassGroupAt(p.position, "ndcStalkerFeralWight", 1, "Flasher");
             else
