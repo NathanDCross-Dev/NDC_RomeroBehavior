@@ -113,7 +113,22 @@ public class RomeroBehaviorMod : IModApi
     {
         ModPath = modInstance.Path;
         LoadConfig();
-        new Harmony("com.ndc.romerobehavior").PatchAll(Assembly.GetExecutingAssembly());
+        Harmony harmony = new Harmony("com.ndc.romerobehavior");
+        Type[] types = Assembly.GetExecutingAssembly().GetTypes();
+        for (int i = 0; i != types.Length; i++)
+        {
+            Type t = types[i];
+            if (t.GetCustomAttributes(typeof(HarmonyPatch), false).Length == 0) continue;
+            try
+            {
+                harmony.CreateClassProcessor(t).Patch();
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[NDC_RomeroBehavior] Skipped patch {t.Name}: {ex.Message}");
+            }
+        }
+        Debug.Log("[NDC_RomeroBehavior] Initialized.");
     }
 
     private static float F(XElement el, string attr, float fallback)
