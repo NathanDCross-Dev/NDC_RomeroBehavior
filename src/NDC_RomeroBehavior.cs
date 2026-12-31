@@ -1154,18 +1154,18 @@ public static class Patch_DeadQuietSleepers
     private static int _tickFrame = -1;
     private static int _touchedThisTick;
 
-    static bool Prefix(SleeperVolume __instance, World _world, EntityPlayer _player)
+    static bool Prefix(SleeperVolume __instance, World _world, EntityPlayer _playerTouched)
     {
-        if (!RomeroBehaviorMod.DeadQuietEnabled || __instance == null || _world == null || _player == null) return true;
+        if (!RomeroBehaviorMod.DeadQuietEnabled || __instance == null || _world == null || _playerTouched == null) return true;
         if (_tickFrame != Time.frameCount)
         {
             _tickFrame = Time.frameCount;
             _touchedThisTick = 0;
         }
         Vector3 center = (__instance.BoxMin.ToVector3() + __instance.BoxMax.ToVector3()) * 0.5f;
-        float dx = Math.Abs(_player.position.x - center.x);
-        float dz = Math.Abs(_player.position.z - center.z);
-        float dy = Math.Abs(_player.position.y - center.y);
+        float dx = Math.Abs(_playerTouched.position.x - center.x);
+        float dz = Math.Abs(_playerTouched.position.z - center.z);
+        float dy = Math.Abs(_playerTouched.position.y - center.y);
         float horiz = Mathf.Sqrt(dx * dx + dz * dz);
         if (horiz > RomeroBehaviorMod.DeadQuietSpawnRadius || dy > RomeroBehaviorMod.DeadQuietVerticalRadius)
             return false;
