@@ -268,6 +268,15 @@ public class RomeroBehaviorMod : IModApi
         return Mathf.Clamp((cur / max) * 100f, 0f, 100f);
     }
 
+    public static void SetCorpseSeconds(EntityAlive ea, float seconds)
+    {
+        if (ea == null || 0f >= seconds) return;
+        FieldInfo fi = ea.GetType().GetField("timeStayAfterDeath", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        if (fi == null) return;
+        if (fi.FieldType == typeof(int)) fi.SetValue(ea, Mathf.Max(1, Mathf.RoundToInt(seconds)));
+        else if (fi.FieldType == typeof(float)) fi.SetValue(ea, seconds);
+    }
+
     public static void RefreshMegaClaims()
     {
         float now = Time.unscaledTime;
@@ -320,7 +329,6 @@ public class RomeroBehaviorMod : IModApi
         }
         return pos;
     }
-
     public static void PulseStandingSleepers(World world, Vector3 noisePos, float horizRadius)
     {
         if (!DeadQuietEnabled || world == null || 0f >= horizRadius) return;
@@ -476,7 +484,7 @@ public static class Patch_OnUpdateLive
 
         bool bm = RomeroBehaviorMod.IsBloodMoonActive();
         if (bm && RomeroBehaviorMod.ReservoirCorpseSec > 0f)
-            __instance.timeStayAfterDeath = RomeroBehaviorMod.ReservoirCorpseSec;
+            RomeroBehaviorMod.SetCorpseSeconds(__instance, RomeroBehaviorMod.ReservoirCorpseSec);
 
         if (!__instance.IsSleeping)
             __instance.Crouching = false;
@@ -547,7 +555,13 @@ public static class Patch_OnUpdateLive
                 && RomeroBehaviorMod.DeadQuietVerticalRadius >= dy
                 && !nearest.Crouching
                 && nearest.MovementRunning;
-            bool spotted = z.CanSee(nearest) && nearest.Stealth.ValuePercent >= 0.30f;
+            float stealthPct = 1f;
+            if (nearest.Stealth != null)
+            {
+                PropertyInfo vp = nearest.Stealth.GetType().GetProperty("ValuePercent", BindingFlags.Public | BindingFlags.Instance);
+                if (vp != null && vp.GetValue(nearest.Stealth) is float fvp) stealthPct = fvp;
+            }
+            bool spotted = z.CanSee(nearest) && stealthPct >= 0.30f;
             if (sameFloorSprint || spotted)
             {
                 st.Suspicion = Mathf.Min(1f, st.Suspicion + (spotted ? 0.55f : 0.40f) * dt);
@@ -579,7 +593,6 @@ public static class Patch_OnUpdateLive
             z.SetAttackTarget(nearest, 400);
         }
     }
-
     internal static bool IsDoorBlock(Block b)
     {
         string n = b?.GetBlockName();
@@ -618,6 +631,34 @@ public static class Patch_OnUpdateLive
             return;
         }
     }
+
+    internal static void HitBlockSafe(World world, Vector3i pos, BlockValue bv, int dmg, int actorId)
+    {
+        if (bv.Block == null) return;
+        foreach (MethodInfo mi in bv.Block.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (mi.Name != "DamageBlock") continue;
+            ParameterInfo[] ps = mi.GetParameters();
+            object[] args = new object[ps.Length];
+            int intSeen = 0;
+            for (int i = 0; i != ps.Length; i++)
+            {
+                Type pt = ps[i].ParameterType;
+                if (typeof(WorldBase).IsAssignableFrom(pt)) args[i] = world;
+                else if (pt == typeof(Vector3i)) args[i] = pos;
+                else if (pt == typeof(BlockValue)) args[i] = bv;
+                else if (pt == typeof(int))
+                {
+                    args[i] = intSeen == 0 ? 0 : (intSeen == 1 ? dmg : actorId);
+                    intSeen++;
+                }
+                else if (pt == typeof(bool)) args[i] = false;
+            }
+            mi.Invoke(bv.Block, args);
+            return;
+        }
+    }
+
     private static void TickStalker(EntityAlive s, World world)
     {
         if (!RomeroBehaviorMod.Stalkers.TryGetValue(s.entityId, out var st))
@@ -645,7 +686,7 @@ public static class Patch_OnUpdateLive
                     if (mat.IndexOf("stone", StringComparison.OrdinalIgnoreCase) == -1
                         && mat.IndexOf("rock", StringComparison.OrdinalIgnoreCase) == -1)
                     {
-                        abv.Block.DamageBlock(world, 0, aheadBlk, abv, 18, s.entityId, null, false);
+                        HitBlockSafe(world, aheadBlk, abv, 18, s.entityId);
                     }
                 }
             }
@@ -733,7 +774,6 @@ public static class Patch_OnUpdateLive
         }
     }
 }
-
 [HarmonyPatch(typeof(EntityAlive), "DamageEntity")]
 public static class Patch_DamageEntity
 {
@@ -823,6 +863,7 @@ public static class Patch_DamageBlock
         return true;
     }
 }
+
 [HarmonyPatch(typeof(EntityAlive), "OnEntityDeath")]
 public static class Patch_OnEntityDeath
 {
@@ -886,7 +927,6 @@ public static class Patch_OnEntityDeath
         }
     }
 }
-
 [HarmonyPatch(typeof(ItemActionAttack), "ExecuteAction")]
 public static class Patch_GunshotNoise
 {
@@ -899,11 +939,12 @@ public static class Patch_GunshotNoise
 
         bool silenced = false;
         ItemValue held = ranged.invData?.itemValue;
-        if (held?.Modifications != null)
+        FieldInfo modsField = held?.GetType().GetField("Modifications", BindingFlags.Public | BindingFlags.Instance);
+        if (modsField?.GetValue(held) is ItemValue[] mods)
         {
-            for (int i = 0; i != held.Modifications.Length; i++)
+            for (int i = 0; i != mods.Length; i++)
             {
-                string modName = held.Modifications[i]?.ItemClass?.GetItemName() ?? "";
+                string modName = mods[i]?.ItemClass?.GetItemName() ?? "";
                 if (modName.IndexOf("Silencer", StringComparison.OrdinalIgnoreCase) != -1)
                 {
                     silenced = true;
@@ -951,6 +992,7 @@ public static class Patch_CollapseNoise
             0f);
     }
 }
+
 [HarmonyPatch(typeof(Audio.Manager), "BroadcastPlay", new[] { typeof(Entity), typeof(string), typeof(bool) })]
 public static class Patch_VehicleHornNoise
 {
@@ -1001,7 +1043,7 @@ public static class Patch_RomeroWorldEvents
         int day = GameUtils.WorldTimeToDays(__instance.worldTime);
         if (RomeroBehaviorMod.WorldEventStartDay > day) return;
 
-        int hour = GameUtils.WorldTimeToHours(__instance.worldTime);
+        int hour = (int)GameUtils.WorldTimeToHours(__instance.worldTime);
         bool nightBoost = hour >= 19 || 6 > hour;
         float mult = nightBoost ? 2f : 1f;
         float wS = RomeroBehaviorMod.WeightStranger * mult;
@@ -1172,8 +1214,7 @@ public static class Patch_HordeReservoir
                 int cid = EntityClass.FromString(NightPool[UnityEngine.Random.Range(0, NightPool.Length)]);
                 if (EntityFactory.CreateEntity(cid, pos) is EntityAlive spawned)
                 {
-                    if (RomeroBehaviorMod.ReservoirCorpseSec > 0f)
-                        spawned.timeStayAfterDeath = RomeroBehaviorMod.ReservoirCorpseSec;
+                    RomeroBehaviorMod.SetCorpseSeconds(spawned, RomeroBehaviorMod.ReservoirCorpseSec);
                     __instance.SpawnEntityInWorld(spawned);
                     spawned.SetAttackTarget(target, 600);
                     RomeroBehaviorMod.ReservoirActiveIds.Add(spawned.entityId);
