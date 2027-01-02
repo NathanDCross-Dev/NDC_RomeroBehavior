@@ -640,23 +640,27 @@ public static class Patch_OnUpdateLive
 
     internal static void ToggleDoor(World world, Vector3i pos, BlockValue bv, string cmd, EntityAlive actor)
     {
-        if (bv.Block == null) return;
+        if (bv.Block == null || actor == null) return;
         foreach (MethodInfo mi in bv.Block.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance))
         {
             if (mi.Name != "OnBlockActivated") continue;
             ParameterInfo[] ps = mi.GetParameters();
             object[] args = new object[ps.Length];
+            bool compatible = true;
             for (int i = 0; i != ps.Length; i++)
             {
                 Type pt = ps[i].ParameterType;
                 if (pt == typeof(string)) args[i] = cmd;
-                else if (typeof(WorldBase).IsAssignableFrom(pt)) args[i] = world;
+                else if (pt.IsAssignableFrom(world.GetType())) args[i] = world;
                 else if (pt == typeof(int)) args[i] = 0;
                 else if (pt == typeof(Vector3i)) args[i] = pos;
                 else if (pt == typeof(BlockValue)) args[i] = bv;
-                else if (typeof(EntityAlive).IsAssignableFrom(pt)) args[i] = actor;
+                else if (pt.IsAssignableFrom(actor.GetType())) args[i] = actor;
+                else if (pt.IsValueType) args[i] = Activator.CreateInstance(pt);
+                else { compatible = false; break; }
             }
-            mi.Invoke(bv.Block, args);
+            if (!compatible) continue;
+            try { mi.Invoke(bv.Block, args); } catch { }
             return;
         }
     }
